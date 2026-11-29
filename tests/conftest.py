@@ -69,6 +69,8 @@ class FakeFal:
     submit_error: Exception | None = None
     complete: bool = True
     image_as_url: bool = False
+    result_status: int = 200
+    cdn_error: Exception | None = None
     price: dict[str, Any] | None = None
 
     def submissions(self) -> list[dict[str, Any]]:
@@ -93,6 +95,8 @@ class FakeFal:
                 return httpx.Response(401, json={"error": "API key authentication required"})
             return httpx.Response(200, json={"prices": [self.price]})
         if host == "cdn.fal.test":
+            if self.cdn_error is not None:
+                raise self.cdn_error
             return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
         assert host == "queue.fal.run", call.url
         base = "https://queue.fal.run/req/123"
@@ -115,6 +119,8 @@ class FakeFal:
             return httpx.Response(200, json={"status": status, "logs": []})
         if path.endswith("/cancel"):
             return httpx.Response(202, json={"status": "CANCELLATION_REQUESTED"})
+        if self.result_status != 200:
+            return httpx.Response(self.result_status, json={"detail": "the job failed"})
         return httpx.Response(200, json=self.result())
 
     def result(self) -> dict[str, Any]:

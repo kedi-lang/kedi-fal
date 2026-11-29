@@ -22,6 +22,7 @@ from kedi_fal import (
     FalHTTPError,
     FalImageModel,
     FalJobCancelled,
+    FalJobFailed,
     FalSubmissionUnknown,
     SpendCapExceeded,
     queue,
@@ -178,7 +179,42 @@ def test_a_request_budget_accepts_the_model(fal: FakeFal, registry: Path) -> Non
 
 
 def call(endpoint: str = "fal-ai/flux/schnell", timeout: float | None = None) -> Any:
-    return asyncio.run(queue.run(endpoint, {"prompt": "x"}, timeout=timeout))
+    return asyncio.run(
+        queue.run(
+            endpoint, {"prompt": "x"}, timeout=timeout, media=lambda answer: answer["images"][0]
+        )
+    )
+
+
+@pytest.mark.parametrize("status", [500, 503, 422])
+def test_a_failed_job_is_not_submitted_again(fal: FakeFal, status: int) -> None:
+    fal.result_status = status
+    with pytest.raises(FalJobFailed, match="fal request 123") as raised:
+        call()
+    assert not RetryPolicy().is_retryable(raised.value)
+    assert len(fal.submissions()) == 1
+
+
+def test_an_answer_that_cannot_be_downloaded_is_not_submitted_again(fal: FakeFal) -> None:
+    fal.image_as_url = True
+    fal.cdn_error = httpx.ReadTimeout("slow cdn")
+    with pytest.raises(FalJobFailed, match="could not be read") as raised:
+        call()
+    assert not RetryPolicy().is_retryable(raised.value)
+    assert len(fal.submissions()) == 1
+
+
+def test_a_refused_submission_is_not_counted_against_the_cap(fal: FakeFal) -> None:
+    fal.price = {**PRICE, "currency": "USD"}
+    set_spend_cap(0.003)
+    fal.submit_status = 429
+    for _ in range(3):
+        with pytest.raises(FalHTTPError):
+            call()
+    fal.submit_status = 200
+    call()
+    with pytest.raises(SpendCapExceeded):
+        call()
 
 
 def test_a_rejected_submission_is_left_to_kedi_s_retry_policy(fal: FakeFal) -> None:

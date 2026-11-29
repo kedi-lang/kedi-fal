@@ -19,7 +19,7 @@ from pydantic_ai.settings import ModelSettings
 
 from . import queue
 from .endpoints import IMAGE_SETTINGS, endpoint
-from .request import fal_arguments, fetch, user_text_and_media
+from .request import fal_arguments, user_text_and_media
 
 
 class FalImageModel(Model):
@@ -71,12 +71,12 @@ class FalImageModel(Model):
         settings: dict[str, Any] = dict(model_settings or {})
         chosen = {name: settings[name] for name in (*IMAGE_SETTINGS, "seed") if name in settings}
         text, media = user_text_and_media(_last_user_text(messages))
-        result = await queue.run(
+        result, data, media_type = await queue.run(
             self.endpoint.id,
             fal_arguments(self.endpoint, text, media, chosen),
             timeout=settings.get("timeout"),
+            media=lambda answer: answer["images"][0],
         )
-        data, media_type = await fetch(result["images"][0])
         return ModelResponse(
             parts=[FilePart(content=BinaryImage(data=data, media_type=media_type or "image/png"))],
             model_name=self.endpoint.id,

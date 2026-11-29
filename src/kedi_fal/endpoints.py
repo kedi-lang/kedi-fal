@@ -51,7 +51,11 @@ class Endpoint:
 
 @cache
 def endpoint(endpoint_id: str) -> Endpoint:
-    """The catalog entry for ``endpoint_id``; raises ValueError for one Kedi cannot use."""
+    """The catalog entry for ``endpoint_id``; raises ValueError for one Kedi cannot use.
+
+    A blocking request, made when Kedi builds the model and cached for the process: at most one
+    catalog read per endpoint.
+    """
 
     if not endpoint_id or endpoint_id != endpoint_id.strip() or "://" in endpoint_id:
         raise ValueError(f"fal/{endpoint_id}: name a fal endpoint, such as fal/fal-ai/flux/schnell")

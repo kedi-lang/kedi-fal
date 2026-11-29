@@ -10,6 +10,7 @@ status, so Kedi's own retry policy, which a ``> budget:`` counts, decides whethe
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import httpx
@@ -17,6 +18,7 @@ from fal_client import AsyncRequestHandle
 from fal_client.auth import fetch_auth_credentials_async
 
 from . import spend
+from .request import fetch
 
 QUEUE_URL = "https://queue.fal.run/"
 DEFAULT_TIMEOUT = 300.0
@@ -43,8 +45,22 @@ class FalJobCancelled(RuntimeError):
     """The job outlived its time limit and was cancelled; fal may still bill a started job."""
 
 
-async def run(endpoint_id: str, arguments: dict[str, Any], *, timeout: float | None) -> dict:
-    """Submit one job to ``endpoint_id`` and return its result."""
+class FalJobFailed(RuntimeError):
+    """An accepted job failed, or its answer could not be read; it is not submitted again."""
+
+
+async def run(
+    endpoint_id: str,
+    arguments: dict[str, Any],
+    *,
+    timeout: float | None,
+    media: Callable[[dict[str, Any]], Mapping[str, Any]],
+) -> tuple[dict[str, Any], bytes, str | None]:
+    """Submit one job to ``endpoint_id``; return its result and the bytes of ``media(result)``.
+
+    Once fal has accepted the job, every failure is ``FalJobCancelled`` or ``FalJobFailed``,
+    which Kedi's retry policy does not retry: a retry would submit, and bill, a second job.
+    """
 
     limit = DEFAULT_TIMEOUT if timeout is None else float(timeout)
     credentials = await fetch_auth_credentials_async()
@@ -52,10 +68,14 @@ async def run(endpoint_id: str, arguments: dict[str, Any], *, timeout: float | N
     async with httpx.AsyncClient(
         transport=transport, headers=credentials.as_headers(), timeout=60
     ) as client:
-        await spend.reserve(client, endpoint_id)
-        handle = await _submit(client, endpoint_id, arguments)
+        reserved = await spend.reserve(client, endpoint_id)
         try:
-            return await asyncio.wait_for(handle.get(interval=poll_interval), limit)
+            handle = await _submit(client, endpoint_id, arguments)
+        except FalHTTPError:
+            spend.refund(reserved)  # fal ran nothing
+            raise
+        try:
+            result = await asyncio.wait_for(handle.get(interval=poll_interval), limit)
         except TimeoutError:
             await _cancel(handle)
             raise FalJobCancelled(
@@ -63,6 +83,16 @@ async def run(endpoint_id: str, arguments: dict[str, Any], *, timeout: float | N
                 "and was cancelled; fal may still bill it if it had started. Raise the timeout "
                 "setting for slow endpoints."
             ) from None
+        except Exception as exc:
+            raise FalJobFailed(f"fal request {handle.request_id} to {endpoint_id}: {exc}") from exc
+    try:
+        data, media_type = await fetch(media(result))
+    except Exception as exc:
+        raise FalJobFailed(
+            f"fal request {handle.request_id} to {endpoint_id} finished, but its answer could "
+            f"not be read: {exc}"
+        ) from exc
+    return result, data, media_type
 
 
 async def _submit(client: httpx.AsyncClient, endpoint_id: str, arguments: dict) -> Any:

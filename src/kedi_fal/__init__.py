@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .queue import FalHTTPError, FalJobCancelled, FalSubmissionUnknown
+from .queue import FalHTTPError, FalJobCancelled, FalJobFailed, FalSubmissionUnknown
 from .spend import SpendCapExceeded, set_spend_cap, spent
 
 if TYPE_CHECKING:
@@ -20,6 +20,7 @@ __all__ = [
     "FalHTTPError",
     "FalImageModel",
     "FalJobCancelled",
+    "FalJobFailed",
     "FalSubmissionUnknown",
     "SpendCapExceeded",
     "set_spend_cap",

@@ -57,13 +57,13 @@ def _active_cap() -> float | None:
         ) from None
 
 
-async def reserve(client: httpx.AsyncClient, endpoint_id: str) -> None:
-    """Add one request to ``endpoint_id`` to the total, or refuse it under the cap."""
+async def reserve(client: httpx.AsyncClient, endpoint_id: str) -> float:
+    """Add one request to ``endpoint_id`` to the total, or refuse it; return the amount added."""
 
     global _spent
     cap = _active_cap()
     if cap is None:
-        return
+        return 0.0
     price = _prices.get(endpoint_id)
     if price is None:
         price = _prices[endpoint_id] = await _unit_price(client, endpoint_id)
@@ -74,6 +74,15 @@ async def reserve(client: httpx.AsyncClient, endpoint_id: str) -> None:
                 f"spending to ${_spent + price:g}, past the ${cap:g} cap"
             )
         _spent += price
+    return price
+
+
+def refund(amount: float) -> None:
+    """Take back a reservation for a request fal refused before running it."""
+
+    global _spent
+    with _lock:
+        _spent = max(0.0, _spent - amount)
 
 
 async def _unit_price(client: httpx.AsyncClient, endpoint_id: str) -> float:

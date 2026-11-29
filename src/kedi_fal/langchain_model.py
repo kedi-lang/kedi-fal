@@ -11,7 +11,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 from . import queue
 from .endpoints import IMAGE_SETTINGS, endpoint
-from .request import fal_arguments, fetch, user_text_and_media
+from .request import fal_arguments, user_text_and_media
 
 
 class ChatFal(BaseChatModel):
@@ -63,11 +63,12 @@ class ChatFal(BaseChatModel):
         settings: dict[str, Any] = {"seed": self.seed, "voice": self.voice}
         settings.update({name: getattr(self, name) for name in IMAGE_SETTINGS})
         text, media = user_text_and_media(_last_human_text(messages))
-        result = await queue.run(
-            target.id, fal_arguments(target, text, media, settings), timeout=self.timeout
+        _, data, media_type = await queue.run(
+            target.id,
+            fal_arguments(target, text, media, settings),
+            timeout=self.timeout,
+            media=lambda answer: answer["images"][0] if target.kind == "image" else answer["audio"],
         )
-        file = result["images"][0] if target.kind == "image" else result["audio"]
-        data, media_type = await fetch(file)
         block = {
             "type": target.kind,
             "base64": base64.b64encode(data).decode(),
