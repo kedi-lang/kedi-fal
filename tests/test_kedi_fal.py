@@ -27,6 +27,7 @@ from kedi_fal import (
     SpendCapExceeded,
     queue,
     set_spend_cap,
+    spent,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -290,7 +291,7 @@ def test_the_spend_cap_refuses_before_submitting(fal: FakeFal) -> None:
     ("price", "message"),
     [
         (None, "could not be read"),
-        ({**PRICE, "unit": "megapixel"}, "per 'megapixel'"),
+        ({**PRICE, "unit": "seconds"}, "per 'seconds'"),
         ({**PRICE, "currency": "EUR"}, "EUR"),
     ],
 )
@@ -310,3 +311,34 @@ def test_the_spend_cap_reads_the_environment(fal: FakeFal, monkeypatch: pytest.M
     monkeypatch.setenv("KEDI_FAL_MAX_SPEND_USD", "lots")
     with pytest.raises(SpendCapExceeded, match="must be a number"):
         call()
+
+
+@pytest.mark.parametrize(
+    ("price", "arguments", "units"),
+    [
+        # fal's live prices: flux per megapixel, kokoro per 1000 characters.
+        ({"unit_price": 0.003, "unit": "megapixels"}, {"prompt": "x"}, 2),
+        ({"unit_price": 0.003, "unit": "megapixels"}, {"image_size": "landscape_4_3"}, 1),
+        (
+            {"unit_price": 0.003, "unit": "megapixels"},
+            {"image_size": {"width": 2048, "height": 2048}},
+            5,
+        ),
+        ({"unit_price": 0.02, "unit": "1000 characters"}, {"prompt": "a" * 1001}, 2),
+        ({"unit_price": 0.02, "unit": "1000 characters"}, {"prompt": "Hi."}, 1),
+    ],
+)
+def test_the_spend_cap_counts_each_unit_rounded_up(
+    fal: FakeFal, price: dict, arguments: dict, units: int
+) -> None:
+    fal.price = {"endpoint_id": "fal-ai/flux/schnell", "currency": "USD", **price}
+    set_spend_cap(1)
+    asyncio.run(
+        queue.run(
+            "fal-ai/flux/schnell",
+            arguments,
+            timeout=None,
+            media=lambda answer: answer["images"][0],
+        )
+    )
+    assert spent() == pytest.approx(price["unit_price"] * units)

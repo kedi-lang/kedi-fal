@@ -68,7 +68,7 @@ async def run(
     async with httpx.AsyncClient(
         transport=transport, headers=credentials.as_headers(), timeout=60
     ) as client:
-        reserved = await spend.reserve(client, endpoint_id)
+        reserved = await spend.reserve(client, endpoint_id, arguments)
         try:
             handle = await _submit(client, endpoint_id, arguments)
         except FalHTTPError:
