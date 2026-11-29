@@ -11,11 +11,13 @@ kedi add fal
 > import: media
 > import: fal
 > adapter: pydantic
-> model: fal/fal-ai/flux/schnell
+> model: fal/flux/schnell
 [cat: Image] << Draw a cat in a paper boat.
 ```
 
-The text after `fal/` is fal's own endpoint id. Kedi reads the endpoint from fal's public model
+The text after `fal/` is a fal endpoint id without its `fal-ai/` owner, which nearly every
+endpoint has: `fal/flux/schnell` is fal's `fal-ai/flux/schnell`. Write another owner's endpoints
+whole, such as `fal/bria/text-to-image/3.2`. kedi-fal reads the endpoint from fal's public model
 catalog when a program selects it, so a mistyped endpoint, a video model or a setting the endpoint
 does not take is refused before any paid request.
 
@@ -23,10 +25,20 @@ Set `FAL_KEY` to your fal API key.
 
 ## What runs where
 
-| Endpoint category | Pydantic AI (`FalImageModel`) | LangChain (`ChatFal`) |
+| Endpoint category | Pydantic AI (`FalModel`) | LangChain (`ChatFal`) |
 | --- | --- | --- |
 | text-to-image, image-to-image | `[x: Image] <<` | `[x: Image] <<` |
-| text-to-speech, text-to-audio | refused: Kedi's Pydantic AI speech uses realtime models | `[x: Audio] <<` |
+| text-to-speech, text-to-audio | `[x: Audio] <<` | `[x: Audio] <<` |
+
+```kedi
+> import: media
+> import: fal
+> adapter: pydantic
+> model: fal/kokoro/american-english
+> settings:
+  voice: af_heart
+[greeting: Audio] << Welcome aboard.
+```
 
 An image attached to the prompt goes to an image-to-image endpoint as its input image:
 
@@ -34,7 +46,7 @@ An image attached to the prompt goes to an image-to-image endpoint as its input 
 > import: media
 > import: fal
 > adapter: pydantic
-> model: fal/fal-ai/flux-kontext/dev
+> model: fal/flux-kontext/dev
 
 @hat(photo: Image) -> Image:
   [edited: Image] << Give <<photo>> a sailor hat.
@@ -47,7 +59,7 @@ An image attached to the prompt goes to an image-to-image endpoint as its input 
 | --- | --- |
 | `seed` | the endpoint's seed |
 | `timeout` | seconds to wait for the job (default 300); the job is cancelled after it |
-| `voice` | a speech endpoint's voice (LangChain) |
+| `voice` | a speech endpoint's voice |
 | `image_size` | an image endpoint's size, such as `square_hd` or `landscape_16_9` |
 | `num_inference_steps` | an image endpoint's step count |
 | `guidance_scale` | an image endpoint's guidance scale |
@@ -75,9 +87,9 @@ The classes are ordinary framework models:
 
 ```python
 from kedi.agent_adapter import PydanticAdapter
-from kedi_fal import FalImageModel
+from kedi_fal import FalModel
 
-adapter = PydanticAdapter(FalImageModel(model="fal-ai/flux/schnell"))
+adapter = PydanticAdapter(FalModel(model="flux/schnell"))
 ```
 
 ## License

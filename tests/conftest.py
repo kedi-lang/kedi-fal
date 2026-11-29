@@ -47,6 +47,7 @@ CATALOG = {
     "fal-ai/nano-banana/edit": ("image-to-image", ["prompt", "image_urls", "num_images"]),
     "fal-ai/kokoro/american-english": ("text-to-audio", ["prompt", "voice", "speed"]),
     "fal-ai/veo3": ("text-to-video", ["prompt"]),
+    "bria/text-to-image/3.2": ("text-to-image", ["prompt", "seed"]),
 }
 
 

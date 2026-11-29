@@ -20,9 +20,9 @@ from kedi.package_registry import install_package
 
 from kedi_fal import (
     FalHTTPError,
-    FalImageModel,
     FalJobCancelled,
     FalJobFailed,
+    FalModel,
     FalSubmissionUnknown,
     SpendCapExceeded,
     queue,
@@ -60,14 +60,14 @@ def run(source: str, adapter: Any = None) -> Any:
         asyncio.run(runtime.aclose())
 
 
-def head(adapter: str, endpoint: str = "fal-ai/flux/schnell") -> str:
+def head(adapter: str, endpoint: str = "flux/schnell") -> str:
     return f"> import: media\n> import: fal\n> adapter: {adapter}\n> model: fal/{endpoint}\n"
 
 
 def test_the_published_manifest_is_valid() -> None:
     metadata = load_package_manifest(ROOT / "package.kedi")
     assert metadata.models["fal"].classes == {
-        "pydantic": "kedi_fal:FalImageModel",
+        "pydantic": "kedi_fal:FalModel",
         "langchain": "kedi_fal:ChatFal",
     }
 
@@ -101,7 +101,7 @@ def test_settings_reach_the_endpoint(fal: FakeFal, registry: Path, adapter: str)
 
 
 def test_a_setting_the_endpoint_does_not_take_is_refused(fal: FakeFal, registry: Path) -> None:
-    source = head("langchain", "fal-ai/kokoro/american-english")
+    source = head("langchain", "kokoro/american-english")
     source += "> settings:\n  image_size: square\n[s: Audio] << Hello.\n= `s`\n"
     with pytest.raises(Exception, match="takes no image_size setting"):
         run(source)
@@ -109,7 +109,7 @@ def test_a_setting_the_endpoint_does_not_take_is_refused(fal: FakeFal, registry:
 
 
 def test_langchain_speaks_with_a_speech_endpoint(fal: FakeFal, registry: Path) -> None:
-    source = head("langchain", "fal-ai/kokoro/american-english")
+    source = head("langchain", "kokoro/american-english")
     source += "> settings:\n  voice: af_heart\n[s: Audio] << Merhaba.\n= `s`\n"
     speech = run(source)
     assert speech.data == WAV
@@ -117,26 +117,49 @@ def test_langchain_speaks_with_a_speech_endpoint(fal: FakeFal, registry: Path) -
     assert fal.submissions() == [{"prompt": "Merhaba.", "voice": "af_heart"}]
 
 
-def test_pydantic_refuses_a_speech_endpoint(fal: FakeFal, registry: Path) -> None:
-    source = head("pydantic", "fal-ai/kokoro/american-english") + "[s: Audio] << Hi.\n= `s`\n"
-    with pytest.raises(Exception, match="run fal speech on LangChain"):
-        run(source)
+def test_pydantic_speaks_with_a_speech_endpoint(fal: FakeFal, registry: Path) -> None:
+    source = head("pydantic", "kokoro/american-english")
+    source += "> settings:\n  voice: af_heart\n[s: Audio] << Merhaba.\n= `s`\n"
+    speech = run(source)
+    assert speech.data == WAV
+    assert speech.media_type == "audio/wav"
+    assert fal.submissions() == [{"prompt": "Merhaba.", "voice": "af_heart"}]
+
+
+def test_a_speech_endpoint_answers_no_text(fal: FakeFal, registry: Path) -> None:
+    with pytest.raises(Exception, match="speaks: capture audio"):
+        run(head("pydantic", "kokoro/american-english") + "[r] << Hi.\n= <r>\n")
     assert fal.submissions() == []
+
+
+@pytest.mark.parametrize(
+    ("name", "endpoint_id"),
+    [
+        ("flux/schnell", "fal-ai/flux/schnell"),
+        ("fal-ai/flux/schnell", "fal-ai/flux/schnell"),
+        ("bria/text-to-image/3.2", "bria/text-to-image/3.2"),
+    ],
+)
+def test_a_name_without_an_owner_is_fal_ai_s(
+    fal: FakeFal, registry: Path, name: str, endpoint_id: str
+) -> None:
+    run(head("pydantic", name) + DRAW)
+    assert fal.paths()[-3] == f"POST /{endpoint_id}"
 
 
 def test_a_video_endpoint_is_refused(fal: FakeFal, registry: Path) -> None:
     with pytest.raises(Exception, match="is 'text-to-video'"):
-        run(head("pydantic", "fal-ai/veo3") + DRAW)
-    with pytest.raises(Exception, match="fal has no endpoint 'fal-ai/nothing'"):
-        run(head("pydantic", "fal-ai/nothing") + DRAW)
+        run(head("pydantic", "veo3") + DRAW)
+    with pytest.raises(Exception, match="fal has no endpoint 'nothing'"):
+        run(head("pydantic", "nothing") + DRAW)
     assert fal.submissions() == []
 
 
 @pytest.mark.parametrize(
     ("endpoint", "field", "expected"),
     [
-        ("fal-ai/flux-kontext/dev", "image_url", lambda uri: uri),
-        ("fal-ai/nano-banana/edit", "image_urls", lambda uri: [uri]),
+        ("flux-kontext/dev", "image_url", lambda uri: uri),
+        ("nano-banana/edit", "image_urls", lambda uri: [uri]),
     ],
 )
 def test_an_attached_image_is_the_edit_input(
@@ -169,7 +192,7 @@ def test_a_downloaded_image(fal: FakeFal, registry: Path) -> None:
 
 
 def test_the_model_works_from_python(fal: FakeFal) -> None:
-    adapter = PydanticAdapter(FalImageModel(model="fal-ai/flux/schnell"))
+    adapter = PydanticAdapter(FalModel(model="flux/schnell"))
     assert run("> import: media\n" + DRAW, adapter=adapter).data == PNG
 
 

@@ -2,5 +2,5 @@
 #
 #   > import: fal
 #   > adapter: pydantic
-#   > model: fal/fal-ai/flux/schnell
+#   > model: fal/flux/schnell
 #   [img: Image] << Draw a cat.

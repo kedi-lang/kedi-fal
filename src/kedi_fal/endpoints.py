@@ -49,25 +49,29 @@ class Endpoint:
         return next((name for name in ("image_urls", "image_url") if name in self.inputs), None)
 
 
-@cache
-def endpoint(endpoint_id: str) -> Endpoint:
-    """The catalog entry for ``endpoint_id``; raises ValueError for one Kedi cannot use.
+DEFAULT_OWNER = "fal-ai"
+"""The owner of nearly every fal endpoint, so ``fal/flux/schnell`` names ``fal-ai/flux/schnell``."""
 
-    A blocking request, made when Kedi builds the model and cached for the process: at most one
-    catalog read per endpoint.
+
+@cache
+def endpoint(name: str) -> Endpoint:
+    """The endpoint ``fal/<name>`` selects; raises ValueError for one Kedi cannot use.
+
+    ``name`` is an endpoint id without its ``fal-ai/`` owner, or a whole id for another owner:
+    ``flux/schnell`` is ``fal-ai/flux/schnell``, and a name with no ``fal-ai`` endpoint is taken
+    as written. A blocking catalog read, made when Kedi builds the model and cached for the
+    process.
     """
 
-    if not endpoint_id or endpoint_id != endpoint_id.strip() or "://" in endpoint_id:
-        raise ValueError(f"fal/{endpoint_id}: name a fal endpoint, such as fal/fal-ai/flux/schnell")
-    with httpx.Client(transport=transport, timeout=30) as client:
-        response = client.get(
-            CATALOG_URL, params={"endpoint_id": endpoint_id, "expand": "openapi-3.0"}
-        )
-        response.raise_for_status()
-    models = response.json().get("models") or []
-    entry = next((m for m in models if m.get("endpoint_id") == endpoint_id), None)
-    if entry is None:
-        raise ValueError(f"fal has no endpoint {endpoint_id!r}")
+    if not name or name != name.strip() or "://" in name:
+        raise ValueError(f"fal/{name}: name a fal endpoint, such as fal/flux/schnell")
+    owned = name.startswith(f"{DEFAULT_OWNER}/")
+    for endpoint_id in [name] if owned else [f"{DEFAULT_OWNER}/{name}", name]:
+        entry = _catalog_entry(endpoint_id)
+        if entry is not None:
+            break
+    else:
+        raise ValueError(f"fal has no endpoint {name!r}")
     category = (entry.get("metadata") or {}).get("category")
     kind = _KINDS.get(str(category))
     if kind is None:
@@ -76,6 +80,16 @@ def endpoint(endpoint_id: str) -> Endpoint:
             "speak, so use a text-to-image, image-to-image or text-to-speech endpoint"
         )
     return Endpoint(endpoint_id, kind, _input_fields(entry.get("openapi") or {}))
+
+
+def _catalog_entry(endpoint_id: str) -> dict | None:
+    with httpx.Client(transport=transport, timeout=30) as client:
+        response = client.get(
+            CATALOG_URL, params={"endpoint_id": endpoint_id, "expand": "openapi-3.0"}
+        )
+        response.raise_for_status()
+    models = response.json().get("models") or []
+    return next((m for m in models if m.get("endpoint_id") == endpoint_id), None)
 
 
 def _input_fields(openapi: dict) -> frozenset[str]:
