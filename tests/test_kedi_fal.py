@@ -1,0 +1,253 @@
+"""kedi-fal through Kedi: `> import: fal`, then `> model: fal/<endpoint>`, against a fake fal."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from conftest import PNG, WAV, FakeFal
+from kedi.agent_adapter import PydanticAdapter
+from kedi.engine import RetryPolicy
+from kedi.lang import compile_program, parse_program
+from kedi.module_registry import clear_installed_module_cache
+from kedi.package_manifest import load_package_manifest
+from kedi.package_registry import install_package
+
+from kedi_fal import (
+    FalHTTPError,
+    FalImageModel,
+    FalJobCancelled,
+    FalSubmissionUnknown,
+    SpendCapExceeded,
+    queue,
+    set_spend_cap,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+DRAW = "[img: Image] << Draw a cat.\n= `img`\n"
+
+
+@pytest.fixture
+def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """The fal package installed into a temporary Kedi registry, without its Python wheel."""
+
+    monkeypatch.setenv("KEDI_HOME", str(tmp_path / "kedi-home"))
+    clear_installed_module_cache()
+    root = tmp_path / "fal"
+    (root / "src" / "fal").mkdir(parents=True)
+    (root / "src" / "fal" / "main.kedi").write_text("# fal\n", encoding="utf-8")
+    manifest = (ROOT / "package.kedi").read_text(encoding="utf-8")
+    # kedi-fal is already importable here; the test registry installs no wheels.
+    manifest = manifest.replace("  python_dependencies:\n    kedi-fal==0.1.0\n", "")
+    (root / "package.kedi").write_text(manifest, encoding="utf-8")
+    install_package(root / "package.kedi")
+    clear_installed_module_cache()
+    yield root
+    clear_installed_module_cache()
+
+
+def run(source: str, adapter: Any = None) -> Any:
+    runtime = compile_program(parse_program(source), adapter=adapter)
+    try:
+        return runtime.run_main()
+    finally:
+        asyncio.run(runtime.aclose())
+
+
+def head(adapter: str, endpoint: str = "fal-ai/flux/schnell") -> str:
+    return f"> import: media\n> import: fal\n> adapter: {adapter}\n> model: fal/{endpoint}\n"
+
+
+def test_the_published_manifest_is_valid() -> None:
+    metadata = load_package_manifest(ROOT / "package.kedi")
+    assert metadata.models["fal"].classes == {
+        "pydantic": "kedi_fal:FalImageModel",
+        "langchain": "kedi_fal:ChatFal",
+    }
+
+
+@pytest.mark.parametrize("adapter", ["pydantic", "langchain"])
+def test_an_image_capture_submits_one_job(fal: FakeFal, registry: Path, adapter: str) -> None:
+    image = run(head(adapter) + DRAW)
+    assert image.data == PNG
+    assert image.media_type == "image/png"
+    # The prompt alone: no instructions, no attachment list.
+    assert fal.submissions() == [{"prompt": "Draw a cat.", "num_images": 1, "sync_mode": True}]
+    assert fal.paths()[-3:] == [
+        "POST /fal-ai/flux/schnell",
+        "GET /req/123/status",
+        "GET /req/123",
+    ]
+
+
+@pytest.mark.parametrize("adapter", ["pydantic", "langchain"])
+def test_settings_reach_the_endpoint(fal: FakeFal, registry: Path, adapter: str) -> None:
+    settings = "> settings:\n  image_size: square_hd\n  num_inference_steps: 4\n  seed: 3\n"
+    run(head(adapter) + settings + DRAW)
+    assert fal.submissions()[0] | {} == {
+        "prompt": "Draw a cat.",
+        "image_size": "square_hd",
+        "num_inference_steps": 4,
+        "seed": 3,
+        "num_images": 1,
+        "sync_mode": True,
+    }
+
+
+def test_a_setting_the_endpoint_does_not_take_is_refused(fal: FakeFal, registry: Path) -> None:
+    source = head("langchain", "fal-ai/kokoro/american-english")
+    source += "> settings:\n  image_size: square\n[s: Audio] << Hello.\n= `s`\n"
+    with pytest.raises(Exception, match="takes no image_size setting"):
+        run(source)
+    assert fal.submissions() == []
+
+
+def test_langchain_speaks_with_a_speech_endpoint(fal: FakeFal, registry: Path) -> None:
+    source = head("langchain", "fal-ai/kokoro/american-english")
+    source += "> settings:\n  voice: af_heart\n[s: Audio] << Merhaba.\n= `s`\n"
+    speech = run(source)
+    assert speech.data == WAV
+    assert speech.media_type == "audio/wav"
+    assert fal.submissions() == [{"prompt": "Merhaba.", "voice": "af_heart"}]
+
+
+def test_pydantic_refuses_a_speech_endpoint(fal: FakeFal, registry: Path) -> None:
+    source = head("pydantic", "fal-ai/kokoro/american-english") + "[s: Audio] << Hi.\n= `s`\n"
+    with pytest.raises(Exception, match="run fal speech on LangChain"):
+        run(source)
+    assert fal.submissions() == []
+
+
+def test_a_video_endpoint_is_refused(fal: FakeFal, registry: Path) -> None:
+    with pytest.raises(Exception, match="is 'text-to-video'"):
+        run(head("pydantic", "fal-ai/veo3") + DRAW)
+    with pytest.raises(Exception, match="fal has no endpoint 'fal-ai/nothing'"):
+        run(head("pydantic", "fal-ai/nothing") + DRAW)
+    assert fal.submissions() == []
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "field", "expected"),
+    [
+        ("fal-ai/flux-kontext/dev", "image_url", lambda uri: uri),
+        ("fal-ai/nano-banana/edit", "image_urls", lambda uri: [uri]),
+    ],
+)
+def test_an_attached_image_is_the_edit_input(
+    fal: FakeFal, registry: Path, endpoint: str, field: str, expected: Any
+) -> None:
+    encoded = base64.b64encode(PNG).decode()
+    source = (
+        head("pydantic", endpoint)
+        + f"[photo: Image] = `image(__import__('base64').b64decode('{encoded}'))`\n"
+        + "[img: Image] << Give <<photo>> a hat.\n= `img`\n"
+    )
+    edited = run(source)
+    assert edited.data == PNG
+    submitted = fal.submissions()[0]
+    uri = "data:image/png;base64," + base64.b64encode(PNG).decode()
+    assert submitted[field] == expected(uri)
+    assert submitted["prompt"] == "Give photo a hat."
+
+
+def test_a_text_capture_is_refused(fal: FakeFal, registry: Path) -> None:
+    with pytest.raises(Exception, match="draws images"):
+        run(head("pydantic") + "[reply] << Hello.\n= <reply>\n")
+    assert fal.submissions() == []
+
+
+def test_a_downloaded_image(fal: FakeFal, registry: Path) -> None:
+    fal.image_as_url = True
+    assert run(head("pydantic") + DRAW).data == PNG
+    assert fal.paths()[-1] == "GET /cat.png"
+
+
+def test_the_model_works_from_python(fal: FakeFal) -> None:
+    adapter = PydanticAdapter(FalImageModel(model="fal-ai/flux/schnell"))
+    assert run("> import: media\n" + DRAW, adapter=adapter).data == PNG
+
+
+def test_a_request_budget_accepts_the_model(fal: FakeFal, registry: Path) -> None:
+    source = head("pydantic") + "> budget:\n    request_limit: 2\n" + DRAW
+    assert run(source).data == PNG
+
+
+def call(endpoint: str = "fal-ai/flux/schnell", timeout: float | None = None) -> Any:
+    return asyncio.run(queue.run(endpoint, {"prompt": "x"}, timeout=timeout))
+
+
+def test_a_rejected_submission_is_left_to_kedi_s_retry_policy(fal: FakeFal) -> None:
+    fal.submit_status = 429
+    with pytest.raises(FalHTTPError) as raised:
+        call()
+    assert raised.value.status_code == 429
+    assert RetryPolicy().is_retryable(raised.value)
+    assert len(fal.submissions()) == 1
+
+
+def test_a_connection_lost_after_sending_is_not_sent_again(fal: FakeFal) -> None:
+    fal.submit_error = httpx.ReadError("connection reset")
+    with pytest.raises(FalSubmissionUnknown, match="may have been accepted") as raised:
+        call()
+    assert not RetryPolicy().is_retryable(raised.value)
+    posts = [p for p in fal.paths() if p.startswith("POST")]
+    assert posts == ["POST /fal-ai/flux/schnell"]
+
+
+def test_a_connection_that_never_opened_may_be_retried(fal: FakeFal) -> None:
+    fal.submit_error = httpx.ConnectError("refused")
+    with pytest.raises(FalHTTPError) as raised:
+        call()
+    assert RetryPolicy().is_retryable(raised.value)
+
+
+def test_a_job_past_its_timeout_is_cancelled(fal: FakeFal) -> None:
+    fal.complete = False
+    with pytest.raises(FalJobCancelled, match="may still bill it") as raised:
+        call(timeout=0.1)
+    assert not RetryPolicy().is_retryable(raised.value)
+    assert fal.paths()[-1] == "PUT /req/123/cancel"
+
+
+PRICE = {"endpoint_id": "fal-ai/flux/schnell", "unit_price": 0.003, "unit": "image"}
+
+
+def test_the_spend_cap_refuses_before_submitting(fal: FakeFal) -> None:
+    fal.price = {**PRICE, "currency": "USD"}
+    set_spend_cap(0.007)
+    call()
+    call()
+    with pytest.raises(SpendCapExceeded, match="past the \\$0.007 cap"):
+        call()
+    assert len(fal.submissions()) == 2
+
+
+@pytest.mark.parametrize(
+    ("price", "message"),
+    [
+        (None, "could not be read"),
+        ({**PRICE, "unit": "megapixel"}, "per 'megapixel'"),
+        ({**PRICE, "currency": "EUR"}, "EUR"),
+    ],
+)
+def test_the_spend_cap_fails_closed(fal: FakeFal, price: Any, message: str) -> None:
+    fal.price = price
+    set_spend_cap(10)
+    with pytest.raises(SpendCapExceeded, match=message):
+        call()
+    assert fal.submissions() == []
+
+
+def test_the_spend_cap_reads_the_environment(fal: FakeFal, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KEDI_FAL_MAX_SPEND_USD", "0")
+    fal.price = PRICE
+    with pytest.raises(SpendCapExceeded):
+        call()
+    monkeypatch.setenv("KEDI_FAL_MAX_SPEND_USD", "lots")
+    with pytest.raises(SpendCapExceeded, match="must be a number"):
+        call()

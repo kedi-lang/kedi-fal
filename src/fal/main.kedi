@@ -1,0 +1,6 @@
+# The fal package publishes the fal/ model prefix. Import it, then select a fal endpoint:
+#
+#   > import: fal
+#   > adapter: pydantic
+#   > model: fal/fal-ai/flux/schnell
+#   [img: Image] << Draw a cat.

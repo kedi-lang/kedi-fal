@@ -1,0 +1,11 @@
+> package: fal:
+  version: 0.1.0
+  source: src/fal
+  license: Apache-2.0
+  python: python@3.11-3.14
+  python_dependencies:
+    kedi-fal==0.1.0
+  models:
+    fal:
+      pydantic: kedi_fal:FalImageModel
+      langchain: kedi_fal:ChatFal

@@ -1,0 +1,47 @@
+[project]
+name = "kedi-fal"
+version = "0.1.0"
+description = "fal models for Kedi: > model: fal/<endpoint> on the Pydantic AI and LangChain adapters"
+readme = "README.md"
+requires-python = ">=3.11"
+# PyPI shows the Author field in full but only the first address of Author-email, so names and
+# addresses are separate entries.
+authors = [
+    {name = "Mert Sırakaya"},
+    {name = "Doğukan Yiğit Polat"},
+    {email = "mert@kedi-lang.org"},
+    {email = "yigit@neurograph.net"},
+]
+license = {text = "Apache-2.0"}
+dependencies = [
+    "kedi>=0.1.9",
+    "fal-client==1.0.3",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+langchain = ["kedi[langchain]>=0.1.9"]
+
+[project.urls]
+Homepage = "https://github.com/kedi-lang/kedi-fal"
+Documentation = "https://kedi-lang.github.io/kedi-docs/adapter-development/publishing-models/"
+
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kedi_fal"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/kedi_fal", "tests", "README.md", "LICENSE"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
