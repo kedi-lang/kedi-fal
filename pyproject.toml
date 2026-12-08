@@ -14,13 +14,13 @@ authors = [
 ]
 license = {text = "Apache-2.0"}
 dependencies = [
-    "kedi>=0.1.9",
+    "kedi>=0.2.2",
     "fal-client==1.0.3",
     "httpx>=0.27",
 ]
 
 [project.optional-dependencies]
-langchain = ["kedi[langchain]>=0.1.9"]
+langchain = ["kedi[langchain]>=0.2.2"]
 
 [project.urls]
 Homepage = "https://github.com/kedi-lang/kedi-fal"
