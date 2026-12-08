@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import base64
-from typing import Any, ClassVar
+from collections.abc import AsyncGenerator, Callable, Mapping
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from . import queue
+from . import queue, stream
 from .endpoints import IMAGE_SETTINGS, endpoint
 from .request import fal_arguments, user_text_and_media
+
+if TYPE_CHECKING:
+    from kedi.streams import AudioChunk
 
 
 class ChatFal(BaseChatModel):
@@ -19,7 +23,8 @@ class ChatFal(BaseChatModel):
 
     Kedi builds it from ``> model: fal/<endpoint>``; the endpoint's catalog category decides
     whether it draws or speaks. Each setting is a field, as Kedi sets LangChain settings on a
-    copy of the model.
+    copy of the model. Where the catalog lists a ``/stream`` route, ``[speech: Stream[Audio]] <<``
+    streams through ``kedi_speech_stream``.
     """
 
     kedi_settings: ClassVar[frozenset[str]] = IMAGE_SETTINGS
@@ -44,6 +49,26 @@ class ChatFal(BaseChatModel):
     @property
     def _llm_type(self) -> str:
         return f"fal:{self.model}"
+
+    @property
+    def kedi_speech_stream(
+        self,
+    ) -> Callable[..., AsyncGenerator[AudioChunk, None]] | None:
+        """Kedi's streamed speech method, on an endpoint the catalog lists a ``/stream`` route for;
+        ``None`` elsewhere, so Kedi refuses ``Stream[Audio]`` before any request."""
+
+        return None if endpoint(self.model).speech_stream is None else self._speak_streamed
+
+    async def _speak_streamed(
+        self, prompt: str, *, instructions: str | None, settings: Mapping[str, Any]
+    ) -> AsyncGenerator[AudioChunk, None]:
+        target = endpoint(self.model)
+        chosen = {"seed": self.seed, "voice": settings.get("voice") or self.voice}
+        text, media = user_text_and_media(prompt)
+        async for chunk in stream.speak(
+            target, fal_arguments(target, text, media, chosen), timeout=self.timeout
+        ):
+            yield chunk
 
     def bind_tools(self, tools: Any, **_: Any) -> ChatFal:
         raise NotImplementedError(f"fal/{self.model} takes no tools and no typed output")

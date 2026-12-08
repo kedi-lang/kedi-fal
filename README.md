@@ -40,6 +40,28 @@ Set `FAL_KEY` to your fal API key.
 [greeting: Audio] << Welcome aboard.
 ```
 
+A speech endpoint whose catalog entry lists a `/stream` route (xAI TTS, ElevenLabs, MiniMax)
+also streams `[x: Stream[Audio]] <<`. This needs a Kedi release with `Stream[Audio]`. Chunks
+arrive as the endpoint speaks, about a second after the request:
+
+```kedi
+> import: media
+> import: fal
+> adapter: pydantic
+> model: fal/xai/tts/v1
+[speech: Stream[Audio]] << Read the release notes aloud.
+> loop [chunk]: `speech`:
+  `player.write(chunk.data)`
+```
+
+How the stream behaves:
+
+- **Format.** kedi-fal asks for 24 kHz PCM where the endpoint offers PCM, and otherwise
+  streams MP3 slices.
+- **Request.** It is one request, and the spend cap reserves it as for `[x: Audio]`.
+- **Ending early.** Ending the stream early closes the connection.
+- **Endpoints without a stream route.** They are refused before any request.
+
 An image attached to the prompt goes to an image-to-image endpoint as its input image:
 
 ```kedi

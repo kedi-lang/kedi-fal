@@ -342,3 +342,139 @@ def test_the_spend_cap_counts_each_unit_rounded_up(
         )
     )
     assert spent() == pytest.approx(price["unit_price"] * units)
+
+
+# ------------------------------------------------------------------------- streamed speech (#356)
+
+LOOP = "[s: Stream[Audio]] << Merhaba.\n> loop [chunk]: `s`:\n  `print(chunk.data.hex())`\n= `s`\n"
+
+
+def _streamed(source: str, capsys: pytest.CaptureFixture[str]) -> tuple[Any, list[str]]:
+    capsys.readouterr()
+    value = run(source)
+    return value, capsys.readouterr().out.split()
+
+
+@pytest.mark.parametrize("adapter", ["pydantic", "langchain"])
+@pytest.mark.parametrize(
+    ("endpoint", "asks", "rate"),
+    [
+        ("xai/tts/v1", {"output_format": {"codec": "pcm", "sample_rate": 24000}}, 24000),
+        ("elevenlabs/tts/eleven-v4-turbo", {"output_format": "pcm_16000"}, 16000),
+        (
+            "minimax/speech-2.8-turbo",
+            {"audio_setting": {"format": "pcm", "sample_rate": 24000, "channel": 1}},
+            24000,
+        ),
+    ],
+)
+def test_a_streamed_capture_asks_for_pcm_and_streams_whole_samples(
+    fal: FakeFal,
+    registry: Path,
+    capsys: pytest.CaptureFixture[str],
+    adapter: str,
+    endpoint: str,
+    asks: dict[str, Any],
+    rate: int,
+) -> None:
+    import io
+    import wave
+
+    speech, heard = _streamed(head(adapter, endpoint) + LOOP, capsys)
+    # Kedi re-frames the body's odd-sized chunks at 2-byte samples.
+    assert heard == ["0102", "0304", "0506"]
+    with wave.open(io.BytesIO(speech.data)) as reader:
+        assert (reader.getframerate(), reader.readframes(reader.getnframes())) == (
+            rate,
+            bytes(range(1, 7)),
+        )
+    (body,) = fal.streamed()
+    text_field = "prompt" if "minimax" in endpoint else "text"
+    assert body == {text_field: "Merhaba.", **asks}
+    assert fal.submissions() == []  # one streamed request, nothing through the queue
+
+
+def test_an_mp3_only_endpoint_streams_opaque_slices(
+    fal: FakeFal, registry: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    speech, heard = _streamed(head("pydantic", "elevenlabs/tts/turbo-v2.5") + LOOP, capsys)
+    assert heard == ["010203", "04", "050607"]
+    assert speech.media_type == "audio/mpeg" and speech.data == bytes(range(1, 8))
+    assert fal.streamed() == [{"text": "Merhaba."}]
+
+
+def test_the_voice_reaches_the_stream(fal: FakeFal, registry: Path) -> None:
+    source = head("pydantic", "xai/tts/v1") + "> settings:\n  voice: eve\n" + LOOP
+    run(source)
+    assert fal.streamed()[0]["voice"] == "eve"
+
+
+@pytest.mark.parametrize("adapter", ["pydantic", "langchain"])
+def test_an_endpoint_without_a_stream_route_is_refused_before_any_request(
+    fal: FakeFal, registry: Path, adapter: str
+) -> None:
+    with pytest.raises(Exception, match="cannot stream speech"):
+        run(head(adapter, "kokoro/american-english") + LOOP)
+    assert fal.streamed() == [] and fal.submissions() == []
+
+
+def test_a_refused_stream_is_refunded_and_left_to_kedi_s_retry_policy(fal: FakeFal) -> None:
+    from kedi_fal import endpoints, stream
+
+    fal.stream_status = 429
+    set_spend_cap(1.0)
+    fal.price = {"endpoint_id": "xai/tts/v1", "unit_price": 0.015, "unit": "1000 characters"}
+
+    async def drain() -> None:
+        async for _ in stream.speak(endpoints.endpoint("xai/tts/v1"), {"text": "hi"}, timeout=None):
+            pass
+
+    with pytest.raises(FalHTTPError) as caught:
+        asyncio.run(drain())
+    assert caught.value.status_code == 429 and RetryPolicy().is_retryable(caught.value)
+    assert spent() == 0.0
+
+
+def test_a_connection_lost_mid_stream_is_not_sent_again(fal: FakeFal) -> None:
+    from kedi_fal import endpoints, stream
+
+    fal.stream_error = httpx.ReadError("reset")
+    chunks: list[bytes] = []
+
+    async def drain() -> None:
+        async for chunk in stream.speak(
+            endpoints.endpoint("xai/tts/v1"), {"text": "hi"}, timeout=None
+        ):
+            chunks.append(chunk.data)
+
+    with pytest.raises(FalSubmissionUnknown):
+        asyncio.run(drain())
+    assert chunks == [b"\x01\x02\x03", b"\x04", b"\x05\x06\x07"]
+    assert len(fal.streamed()) == 1
+
+
+def test_a_connection_that_never_opened_may_be_retried_and_is_refunded(fal: FakeFal) -> None:
+    from kedi_fal import endpoints, stream
+
+    fal.stream_send_error = httpx.ConnectError("refused")
+
+    async def drain() -> None:
+        async for _ in stream.speak(endpoints.endpoint("xai/tts/v1"), {"text": "hi"}, timeout=None):
+            pass
+
+    with pytest.raises(FalHTTPError) as caught:
+        asyncio.run(drain())
+    assert caught.value.status_code == 503
+
+
+def test_closing_the_stream_early_closes_the_connection(fal: FakeFal) -> None:
+    from kedi_fal import endpoints, stream
+
+    async def first() -> bytes:
+        chunks = stream.speak(endpoints.endpoint("xai/tts/v1"), {"text": "hi"}, timeout=None)
+        chunk = await anext(chunks)
+        await chunks.aclose()
+        return chunk.data
+
+    assert asyncio.run(first()) == b"\x01\x02\x03"
+    assert fal.stream_closed == [True]

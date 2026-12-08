@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from collections.abc import AsyncGenerator, Callable, Mapping
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import (
@@ -18,9 +19,12 @@ from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.settings import ModelSettings
 
-from . import queue
+from . import queue, stream
 from .endpoints import IMAGE_SETTINGS, endpoint
 from .request import fal_arguments, user_text_and_media
+
+if TYPE_CHECKING:
+    from kedi.streams import AudioChunk
 
 
 class FalModel(Model):
@@ -28,8 +32,9 @@ class FalModel(Model):
 
     Kedi builds it from ``> model: fal/<endpoint>``; the endpoint's catalog category decides what
     it does. An image endpoint draws ``[img: Image] <<`` captures; a speech endpoint sets
-    ``kedi_speech``, so ``[speech: Audio] <<`` calls it with one request. It takes no tools and
-    answers no text or typed captures.
+    ``kedi_speech``, so ``[speech: Audio] <<`` calls it with one request; where the catalog lists
+    a ``/stream`` route, ``[speech: Stream[Audio]] <<`` streams through ``kedi_speech_stream``.
+    It takes no tools and answers no text or typed captures.
     """
 
     kedi_settings: ClassVar[frozenset[str]] = IMAGE_SETTINGS
@@ -51,6 +56,27 @@ class FalModel(Model):
     @property
     def model_name(self) -> str:
         return self.endpoint.id
+
+    @property
+    def kedi_speech_stream(
+        self,
+    ) -> Callable[..., AsyncGenerator[AudioChunk, None]] | None:
+        """Kedi's streamed speech method, on an endpoint the catalog lists a ``/stream`` route for;
+        ``None`` elsewhere, so Kedi refuses ``Stream[Audio]`` before any request."""
+
+        return None if self.endpoint.speech_stream is None else self._speak_streamed
+
+    async def _speak_streamed(
+        self, prompt: str, *, instructions: str | None, settings: Mapping[str, Any]
+    ) -> AsyncGenerator[AudioChunk, None]:
+        chosen = {name: settings[name] for name in ("seed", "voice") if name in settings}
+        text, media = user_text_and_media(prompt)
+        async for chunk in stream.speak(
+            self.endpoint,
+            fal_arguments(self.endpoint, text, media, chosen),
+            timeout=settings.get("timeout"),
+        ):
+            yield chunk
 
     @property
     def system(self) -> str:

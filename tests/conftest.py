@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
-from kedi_fal import endpoints, queue, request, spend
+from kedi_fal import endpoints, queue, request, spend, stream
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -48,17 +48,80 @@ CATALOG = {
     "fal-ai/kokoro/american-english": ("text-to-audio", ["prompt", "voice", "speed"]),
     "fal-ai/veo3": ("text-to-video", ["prompt"]),
     "bria/text-to-image/3.2": ("text-to-image", ["prompt", "seed"]),
+    # Speech endpoints with a /stream route, each asking for PCM its own way (fal's catalog).
+    "xai/tts/v1": (
+        "text-to-speech",
+        {
+            "text": {},
+            "voice": {},
+            "output_format": {
+                "type": "object",
+                "properties": {
+                    "codec": {"enum": ["mp3", "wav", "pcm"]},
+                    "sample_rate": {"enum": [16000, 24000, 48000], "default": 24000},
+                },
+            },
+        },
+    ),
+    "elevenlabs/tts/eleven-v4-turbo": (
+        "text-to-speech",
+        {"text": {}, "voice": {}, "output_format": {"enum": ["mp3_44100_128", "pcm_16000"]}},
+    ),
+    "fal-ai/minimax/speech-2.8-turbo": (
+        "text-to-speech",
+        {
+            "prompt": {},
+            "audio_setting": {"$ref": "#/components/schemas/AudioSetting"},
+            "output_format": {"enum": ["url", "hex"]},  # how the file is delivered, not audio
+        },
+    ),
+    "fal-ai/elevenlabs/tts/turbo-v2.5": ("text-to-speech", ["text", "voice"]),
+}
+STREAMED = {
+    "xai/tts/v1",
+    "elevenlabs/tts/eleven-v4-turbo",
+    "fal-ai/minimax/speech-2.8-turbo",
+    "fal-ai/elevenlabs/tts/turbo-v2.5",
+}
+AUDIO_SETTING = {
+    "type": "object",
+    "properties": {
+        "sample_rate": {"enum": [16000, 24000, 32000]},
+        "channel": {"enum": [1, 2]},
+        "format": {"enum": ["mp3", "pcm", "flac"]},
+    },
 }
 
 
 def catalog_entry(endpoint_id: str) -> dict[str, Any]:
     category, inputs = CATALOG[endpoint_id]
-    schema = {"type": "object", "properties": {name: {} for name in inputs}}
+    properties = inputs if isinstance(inputs, dict) else {name: {} for name in inputs}
+    schema = {"type": "object", "properties": properties}
+    metadata: dict[str, Any] = {"category": category}
+    if endpoint_id in STREAMED:
+        metadata["stream_url"] = f"https://fal.run/{endpoint_id}/stream"
+    schemas = {"FalInput": schema, "FalOutput": {}, "AudioSetting": AUDIO_SETTING}
     return {
         "endpoint_id": endpoint_id,
-        "metadata": {"category": category},
-        "openapi": {"components": {"schemas": {"FalInput": schema, "FalOutput": {}}}},
+        "metadata": metadata,
+        "openapi": {"components": {"schemas": schemas}},
     }
+
+
+class _Body(httpx.AsyncByteStream):
+    """A streamed response body, in the chunks given."""
+
+    def __init__(self, chunks: list[bytes], error: Exception | None, closed: list[bool]) -> None:
+        self.chunks, self.error, self.closed = chunks, error, closed
+
+    async def __aiter__(self):  # type: ignore[override]
+        for chunk in self.chunks:
+            yield chunk
+        if self.error is not None:
+            raise self.error
+
+    async def aclose(self) -> None:
+        self.closed.append(True)
 
 
 @dataclass
@@ -73,6 +136,18 @@ class FakeFal:
     result_status: int = 200
     cdn_error: Exception | None = None
     price: dict[str, Any] | None = None
+    speech: list[bytes] = field(default_factory=lambda: [b"\x01\x02\x03", b"\x04", b"\x05\x06\x07"])
+    stream_status: int = 200
+    stream_error: Exception | None = None
+    stream_send_error: Exception | None = None
+    stream_closed: list[bool] = field(default_factory=list)
+
+    def streamed(self) -> list[dict[str, Any]]:
+        return [
+            json.loads(call.content)
+            for call in self.calls
+            if call.method == "POST" and call.url.host == "fal.run"
+        ]
 
     def submissions(self) -> list[dict[str, Any]]:
         return [
@@ -95,6 +170,15 @@ class FakeFal:
             if self.price is None:
                 return httpx.Response(401, json={"error": "API key authentication required"})
             return httpx.Response(200, json={"prices": [self.price]})
+        if host == "fal.run":
+            assert call.url.path.endswith("/stream"), call.url
+            if self.stream_send_error is not None:
+                raise self.stream_send_error
+            if self.stream_status != 200:
+                return httpx.Response(self.stream_status, text="rejected")
+            # fal labels some PCM as audio/mpeg; kedi-fal takes the format from its request.
+            body = _Body(self.speech, self.stream_error, self.stream_closed)
+            return httpx.Response(200, stream=body, headers={"content-type": "audio/mpeg"})
         if host == "cdn.fal.test":
             if self.cdn_error is not None:
                 raise self.cdn_error
@@ -145,6 +229,7 @@ def fal(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeFal]:
     monkeypatch.setattr(endpoints, "transport", httpx.MockTransport(fake.handle))
     monkeypatch.setattr(queue, "transport", httpx.MockTransport(fake.handle))
     monkeypatch.setattr(request, "transport", httpx.MockTransport(fake.handle))
+    monkeypatch.setattr(stream, "transport", httpx.MockTransport(fake.handle))
     monkeypatch.setattr(queue, "poll_interval", 0.01)
     endpoints.endpoint.cache_clear()
     spend.set_spend_cap(None)
