@@ -99,9 +99,10 @@ A setting the selected endpoint does not take is refused before the request.
 - **A job past its timeout is cancelled.** fal may still bill a job that had already started.
 - **Spend cap.** Set `KEDI_FAL_MAX_SPEND_USD` (or call `kedi_fal.set_spend_cap`) to cap what one
   process spends. Each request reads its endpoint's unit price first and is refused when the
-  running total would pass the cap. The cap fails closed: an endpoint whose price cannot be read,
-  or is charged per megapixel or second rather than per image or request, is refused while a cap
-  is set.
+  running total would pass the cap. Per-megapixel and per-1000-character prices are counted at an
+  upper bound (rounded up; an image without a size counts as 1024x1024). The cap fails closed:
+  while it is set, an endpoint whose price cannot be read, or that is charged per a unit kedi-fal
+  cannot estimate before the request (seconds, say), is refused.
 
 ## Python
 
