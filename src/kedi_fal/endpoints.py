@@ -113,7 +113,9 @@ def _catalog_entry(endpoint_id: str) -> dict | None:
         response = client.get(
             CATALOG_URL, params={"endpoint_id": endpoint_id, "expand": "openapi-3.0"}
         )
-        response.raise_for_status()
+    if response.status_code == 404:
+        return None  # fal does not know the id: ``fal/xai/tts/v1`` is then tried as written.
+    response.raise_for_status()
     models = response.json().get("models") or []
     return next((m for m in models if m.get("endpoint_id") == endpoint_id), None)
 

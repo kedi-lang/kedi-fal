@@ -164,8 +164,10 @@ class FakeFal:
         host, path = call.url.host, call.url.path
         if host == "api.fal.ai" and path == "/v1/models":
             endpoint_id = call.url.params["endpoint_id"]
-            models = [catalog_entry(endpoint_id)] if endpoint_id in CATALOG else []
-            return httpx.Response(200, json={"models": models})
+            if endpoint_id not in CATALOG:
+                # As fal answers it: an id it does not know is a 404, not an empty list.
+                return httpx.Response(404, json={"detail": f"{endpoint_id} not found"})
+            return httpx.Response(200, json={"models": [catalog_entry(endpoint_id)]})
         if host == "api.fal.ai" and path == "/v1/models/pricing":
             if self.price is None:
                 return httpx.Response(401, json={"error": "API key authentication required"})

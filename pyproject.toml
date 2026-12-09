@@ -1,6 +1,6 @@
 [project]
 name = "kedi-fal"
-version = "0.1.0"
+version = "0.1.1"
 description = "fal models for Kedi: > model: fal/<endpoint> on the Pydantic AI and LangChain adapters"
 readme = "README.md"
 requires-python = ">=3.11"
